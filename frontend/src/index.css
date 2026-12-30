@@ -132,6 +132,7 @@ h1 {
 
 .search-bar input {
   flex: 1;
+  min-width: 0; /* lets the field shrink so the Search button stays inside the bar on phones */
   background: none;
   border: none;
   outline: none;
@@ -670,8 +671,6 @@ h1 {
 }
 
 .history-clear:hover { color: #9FC4B8; }
-CSSEOF
-Output
 
 .history-row {
   display: flex;
@@ -725,4 +724,26 @@ mark.highlight {
   color: var(--cream);
   padding: 0 2px;
   border-radius: 3px;
+}
+.mode-note {
+  margin: 0.75rem 0 0;
+  font-size: 0.85rem;
+  color: var(--cream-dim);
+}
+
+/* Visible keyboard focus (mouse focus on the search field keeps the bar highlight only) */
+button:focus-visible,
+a:focus-visible,
+select:focus-visible,
+input[type="date"]:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+.search-bar input:focus-visible {
+  outline: none;
+}
+
+.published-date {
+  white-space: nowrap;
 }

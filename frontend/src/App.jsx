@@ -6,6 +6,9 @@ import SkeletonCard from './components/SkeletonCard.jsx'
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/search'
 const PAGE_SIZE = 50
+const SKELETON_COUNT = 6
+// Free hosts can take a while to wake a sleeping backend; give up after this.
+const SEARCH_TIMEOUT_MS = 90000
 
 const PLACEHOLDERS = [
   "Boston PD! Get that child out of your mouth!",
@@ -63,7 +66,11 @@ function cacheKey(query, dateFrom, dateTo) {
 function getCachedResults(query, dateFrom, dateTo) {
   try {
     const raw = sessionStorage.getItem(cacheKey(query, dateFrom, dateTo))
-    return raw ? JSON.parse(raw) : null
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    // Older versions cached a bare array of results.
+    if (Array.isArray(parsed)) return { results: parsed, mode: 'hybrid' }
+    return Array.isArray(parsed?.results) ? parsed : null
   } catch {
     return null
   }
@@ -104,7 +111,29 @@ function writeParamsToURL({ query, dateFrom, dateTo, sortBy }, { push }) {
   }
 }
 
+async function describeError(response) {
+  let serverMessage = null
+  try {
+    const body = await response.json()
+    if (typeof body.error === 'string') serverMessage = body.error
+  } catch {
+    // not JSON (e.g. a host's HTML error page) -- fall through to status-based text
+  }
+  if (response.status === 429) {
+    return serverMessage && !serverMessage.startsWith('Rate limit')
+      ? serverMessage
+      : 'Too many searches in a short time. Please wait a minute and try again.'
+  }
+  if (response.status === 422) return 'That search could not be understood. Check the query and dates.'
+  if (response.status === 413) return 'That search is too long.'
+  if (response.status === 502 || response.status === 503 || response.status === 504) {
+    return 'The search server is unavailable or waking up. Please try again in a moment.'
+  }
+  return serverMessage || `Something went wrong (server returned ${response.status}).`
+}
+
 export default function App() {
+
   const initial = readParamsFromURL()
 
   const [query, setQuery] = useState(initial.query)
@@ -117,6 +146,9 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [showSkeletons, setShowSkeletons] = useState(false)
   const [error, setError] = useState(null)
+  const [searchMode, setSearchMode] = useState(null)
+  const [slowNotice, setSlowNotice] = useState(false)
+  const requestIdRef = useRef(0)
   const [history, setHistory] = useState(() => loadHistory())
 
   const [focused, setFocused] = useState(false)
@@ -190,9 +222,13 @@ export default function App() {
     setError(null)
     setPage(0)
 
+    const requestId = ++requestIdRef.current
     const cached = getCachedResults(trimmed, from, to)
     if (cached) {
-      setResults(cached)
+      setResults(cached.results)
+      setSearchMode(cached.mode)
+      setLoading(false)
+      setShowSkeletons(false)
       setSearchedQuery(trimmed)
       if (updateURL) writeParamsToURL({ query: trimmed, dateFrom: from, dateTo: to, sortBy }, { push: true })
       return
@@ -200,26 +236,42 @@ export default function App() {
 
     setLoading(true)
     setShowSkeletons(true)
+    setSlowNotice(false)
+    const slowTimer = setTimeout(() => {
+      if (requestId === requestIdRef.current) setSlowNotice(true)
+    }, 6000)
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS)
 
     try {
       const response = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: trimmed, date_from: from || null, date_to: to || null }),
+        signal: controller.signal,
       })
 
-      if (!response.ok) throw new Error(`Server returned ${response.status}`)
+      if (!response.ok) throw new Error(await describeError(response))
 
       const data = await response.json()
+      if (!Array.isArray(data.results)) throw new Error('The server sent an unexpected response.')
+      // A newer search started while this one was in flight -- drop this result.
+      if (requestId !== requestIdRef.current) return
+      const mode = data.mode || 'hybrid'
 
       setTimeout(() => {
+        if (requestId !== requestIdRef.current) return
         setResults(data.results)
+        setSearchMode(mode)
         setSearchedQuery(trimmed)
         setLoading(false)
         setShowSkeletons(false)
       }, 150)
 
-      setCachedResults(trimmed, from, to, data.results)
+      // Don't cache keyword-only fallback results, so a later retry can get full results.
+      if (mode !== 'keyword') {
+        setCachedResults(trimmed, from, to, { results: data.results, mode })
+      }
 
       if (updateURL) {
         writeParamsToURL({ query: trimmed, dateFrom: from, dateTo: to, sortBy }, { push: true })
@@ -237,10 +289,21 @@ export default function App() {
         setHistory(saveToHistory(entry))
       }
     } catch (err) {
-      setError(err.message)
+      if (requestId !== requestIdRef.current) return
+      setError(
+        err.name === 'AbortError'
+          ? 'The search took too long. The server may be waking up -- please try again.'
+          : err instanceof TypeError
+            ? 'Could not reach the search server. It may be offline or waking up -- please try again in a moment.'
+            : err.message
+      )
       setResults(null)
       setLoading(false)
       setShowSkeletons(false)
+    } finally {
+      clearTimeout(slowTimer)
+      clearTimeout(timeoutId)
+      if (requestId === requestIdRef.current) setSlowNotice(false)
     }
   }
 
@@ -263,7 +326,11 @@ export default function App() {
       if (params.query) {
         runSearch(params.query, params.dateFrom, params.dateTo, { pushHistoryEntry: false, updateURL: false })
       } else {
+        requestIdRef.current += 1
         setResults(null)
+        setError(null)
+        setLoading(false)
+        setShowSkeletons(false)
       }
     }
     window.addEventListener('popstate', handlePopState)
@@ -341,6 +408,9 @@ export default function App() {
         <input
           ref={inputRef}
           type="text"
+          aria-label="Search The Yard transcripts"
+          maxLength={300}
+          enterKeyHint="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onFocus={() => setFocused(true)}
@@ -372,8 +442,8 @@ export default function App() {
 
       <section className="status" aria-live="polite">
         <span>
-          {error && `Something went wrong: ${error}`}
-          {!error && loading && 'Searching...'}
+          {error && error}
+          {!error && loading && (slowNotice ? 'Still searching... the server may be waking up, which can take up to a minute.' : 'Searching...')}
           {!error && !loading && results && (
             results.length === 0
               ? ''
@@ -393,6 +463,10 @@ export default function App() {
         )}
       </section>
 
+      {!error && !loading && results && searchMode === 'keyword' && (
+        <p className="mode-note">Showing keyword matches only. Semantic search is unavailable right now.</p>
+      )}
+
       <section className="results">
         {!loading && results && (
           results.length === 0 ? (
@@ -405,7 +479,7 @@ export default function App() {
         )}
 
         {showSkeletons && (
-          Array.from({ length: PAGE_SIZE }).map((_, i) => (
+          Array.from({ length: SKELETON_COUNT }).map((_, i) => (
             <SkeletonCard key={i} />
           ))
         )}
