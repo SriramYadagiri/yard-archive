@@ -100,7 +100,7 @@ def chunk_transcript(video_id):
         if len(words) > MAX_WORDS:
             flush_current()
             for piece in split_long_utterance(words):
-                chunks.append(build_chunk_record(video_id, chunk_index, [(u["speaker"], piece)], chapters))
+                chunks.append(build_chunk_record(video_id, chunk_index, [(u["speaker"], piece)], chapters, published_ts))
                 chunk_index += 1
             continue
 
