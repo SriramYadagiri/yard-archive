@@ -64,12 +64,18 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Create `src/.env`:
+Create `src/.env` from the template in `.env.example`:
+
+```bash
+cp .env.example src/.env
+```
 
 ```dotenv
 OPENAI_API_KEY=your_openai_api_key
 DEEPGRAM_API_KEY=your_deepgram_api_key
 ```
+
+If `OPENAI_API_KEY` is not set, the API still starts and serves keyword-only (BM25) search. Responses then include `"mode": "keyword"`, and the frontend shows a note that semantic search is unavailable.
 
 Install the frontend dependencies:
 
@@ -165,8 +171,11 @@ On its first boot, the API streams the archive directly into `/var/data`. Later 
 
 ## Notes
 
-- Search requests are limited to 10 per minute per IP.
-- Query text is limited to 300 characters.
+- Search requests are limited to 10 per minute per IP (`SEARCH_RATE_LIMIT`), and to `SEARCH_DAILY_LIMIT` searches per UTC day across all visitors (default 500) while an OpenAI key is configured. Past the daily cap the API returns 429.
+- Behind a reverse proxy, set `TRUST_PROXY_HEADERS=true` so the per-IP limit sees the visitor's address rather than the proxy's.
+- Query text is limited to 300 characters, request bodies to 4 KB, and dates must be `YYYY-MM-DD`.
+- Invalid input returns 422 instead of 500. If OpenAI fails, the API falls back to keyword search instead of returning an error.
+- The reranker model defaults to `gpt-6-luna` (`OPENAI_CHAT_MODEL`), because `gpt-4o-mini` shuts down on January 14, 2027. Embeddings still use `text-embedding-3-small`, which the existing index depends on.
 - The frontend stores recent search metadata in local storage and result payloads in per-tab session storage.
 
 ## Azure deployment
@@ -189,3 +198,19 @@ Output location: dist
 ```
 
 Set `VITE_API_URL` during the frontend build to the Container App's full `/search` URL.
+
+## Tests
+
+```bash
+pip install pytest httpx
+pytest
+```
+
+The tests use fakes instead of OpenAI and do not need the search data or an API key.
+
+## Free hosting notes
+
+The search corpus (`data/chroma`, `data/transcripts`, `bm25_index.pkl`) is not in Git, so any host needs a copy of it, either baked into the image or downloaded at boot from `DATA_ARCHIVE_URL`.
+
+- **Render free** gives 512 MB of RAM and no persistent disk. `render.yaml` currently asks for the paid `1c-2g` plan plus a 5 GB disk. On the free plan the disk has to be removed and the data restored to ephemeral storage on every cold start.
+- **Azure for Students** can run the API on Azure Container Apps (consumption plan, scales to zero) and the frontend on Azure Static Web Apps, as described above. Whether that stays within the free grant depends on traffic and on how long the API stays awake.

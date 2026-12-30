@@ -3,7 +3,7 @@ services:
     name: yard-search-api
     runtime: python
     plan: 1c-2g
-    buildCommand: pip install -r requirements.txt
+    buildCommand: pip install -r requirements-api.txt
     startCommand: python src/ensure_data.py && cd src && uvicorn api:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     disk:
@@ -23,6 +23,8 @@ services:
         value: /var/data/bm25_index.pkl
       - key: ALLOWED_ORIGINS
         sync: false
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
 
   - type: web
     name: yard-search
