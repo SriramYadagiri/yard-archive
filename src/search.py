@@ -19,9 +19,27 @@ TOP_K = 5
 
 DATA_DIR = Path(os.getenv("DATA_DIR", Path(__file__).resolve().parents[1] / "data"))
 
-openai_client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-chroma_client = chromadb.PersistentClient(path=str(DATA_DIR / "chroma"))
-collection = chroma_client.get_or_create_collection("yard_transcripts")
+# The OpenAI client and the ChromaDB collection are created on first use
+# rather than at import time, so the API can still start (and serve
+# keyword-only search) when OPENAI_API_KEY is not set.
+openai_client = None
+chroma_client = None
+collection = None
+
+
+def get_openai_client():
+    global openai_client
+    if openai_client is None:
+        openai_client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), timeout=30.0, max_retries=1)
+    return openai_client
+
+
+def get_collection():
+    global chroma_client, collection
+    if collection is None:
+        chroma_client = chromadb.PersistentClient(path=str(DATA_DIR / "chroma"))
+        collection = chroma_client.get_or_create_collection("yard_transcripts")
+    return collection
 
 _episode_cache = {}
 
@@ -58,7 +76,7 @@ def resolve_chunk_text(video_id, text):
 
 
 def embed_query(query):
-    response = openai_client.embeddings.create(
+    response = get_openai_client().embeddings.create(
         model=EMBEDDING_MODEL,
         input=[query],
     )
@@ -87,7 +105,7 @@ def search(query, top_k=TOP_K, date_from=None, date_to=None):
     query_vector = embed_query(query)
     where = _build_date_where(date_from, date_to)
 
-    results = collection.query(
+    results = get_collection().query(
         query_embeddings=[query_vector],
         n_results=top_k,
         where=where,
@@ -136,7 +154,7 @@ def print_results(hits):
 if __name__ == "__main__":
     query = " ".join(sys.argv[1:])
     if not query:
-        result = collection.get(limit=1, include=["metadatas"])
+        result = get_collection().get(limit=1, include=["metadatas"])
         print(result["metadatas"][0])
         print("Usage: python search.py <your natural language query>")
         sys.exit(1)
